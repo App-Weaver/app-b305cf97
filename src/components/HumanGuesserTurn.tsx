@@ -1,10 +1,24 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bot, Check, EyeOff, OctagonX, Send, Sparkles, User, HelpCircle } from "lucide-react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  Bot,
+  Check,
+  Eye,
+  EyeOff,
+  HelpCircle,
+  Lock,
+  OctagonX,
+  Send,
+  Sparkles,
+  User,
+} from "lucide-react";
 import {
   respondToHumanLetter,
   startBotClueLetter,
+  type BotLetterResponse,
   type BotPersonaId,
 } from "@/lib/word-engine";
 import {
@@ -21,6 +35,16 @@ export interface ChatMessage {
   kind: "letter" | "jibber" | "jabble" | "stop" | "info";
   text: string;
   letter?: string;
+}
+
+interface AiNoticeState {
+  status: number;
+  code: string;
+  message: string;
+  pendingAction?: {
+    mode: "start" | "respond";
+    wordForBot: string;
+  };
 }
 
 interface HumanGuesserTurnProps {
@@ -40,8 +64,9 @@ export function HumanGuesserTurn({
   personaName,
   onRoundVerdict,
 }: HumanGuesserTurnProps) {
-  const [secretWord, setSecretWord] = useState("");
-  const [showSecretInput, setShowSecretInput] = useState(false);
+  const [secretWordInput, setSecretWordInput] = useState("");
+  const [secretWord, setSecretWord] = useState<string | null>(null);
+  const [revealSecret, setRevealSecret] = useState(false);
 
   const [completedClues, setCompletedClues] = useState<string[]>([]);
   const [currentWord, setCurrentWord] = useState("");
@@ -50,12 +75,15 @@ export function HumanGuesserTurn({
   const [jabblesCount, setJabblesCount] = useState(0);
   const [comboStep, setComboStep] = useState(0);
 
+  const [useOfflineFallback, setUseOfflineFallback] = useState(false);
+  const [aiNotice, setAiNotice] = useState<AiNoticeState | null>(null);
+
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
     {
       id: "welcome",
       sender: "bot",
       kind: "info",
-      text: `Let's spell 3 clues for ${guesserName}! Send the first letter for Clue 1, or tap "Bot Starts".`,
+      text: `Secret word locked! Let's spell 3 clues for ${guesserName}. Send the first letter for Clue 1, or let ${personaName} open.`,
     },
   ]);
 
@@ -69,13 +97,155 @@ export function HumanGuesserTurn({
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isBotThinking]);
+  }, [messages, isBotThinking, aiNotice]);
 
   const appendMessage = (msg: Omit<ChatMessage, "id">) => {
     setMessages((prev) => [
       ...prev,
       { ...msg, id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` },
     ]);
+  };
+
+  const applyBotResponse = (
+    resp: BotLetterResponse,
+    baseWord: string,
+    mode: "start" | "respond"
+  ) => {
+    if (resp.reaction === "jabble") {
+      setJabblesCount((j) => j + 1);
+      playJabbleWobble();
+      triggerHaptic("medium");
+    } else {
+      playJibberChime(comboStep + 1);
+      triggerHaptic("light");
+    }
+
+    if (mode === "respond" && resp.action === "stop") {
+      const nextClues = [...completedClues, baseWord];
+      playStopLock(nextClues.length - 1);
+      appendMessage({
+        sender: "bot",
+        kind: "stop",
+        text: `${resp.message} (${baseWord})`,
+      });
+      setCompletedClues(nextClues);
+      setCurrentWord("");
+      setComboStep((c) => c + 1);
+      if (nextClues.length < 3) {
+        appendMessage({
+          sender: "system",
+          kind: "info",
+          text: `Clue ${nextClues.length + 1} of 3 ready — send the first letter!`,
+        });
+      }
+      return;
+    }
+
+    if (resp.letter) {
+      const nextWord = mode === "start" ? resp.letter : baseWord + resp.letter;
+      setCurrentWord(nextWord);
+      setComboStep((c) => c + 1);
+      appendMessage({
+        sender: "bot",
+        kind: mode === "start" ? "letter" : resp.reaction,
+        letter: resp.letter,
+        text: mode === "start" ? resp.message : `${resp.message} → "${resp.letter}"`,
+      });
+      inputRef.current?.focus();
+    }
+  };
+
+  const requestBotTurn = async (
+    mode: "start" | "respond",
+    wordForBot: string,
+    forceOffline = false
+  ) => {
+    if (!secretWord) return;
+    setAiNotice(null);
+
+    if (forceOffline || useOfflineFallback) {
+      setIsBotThinking(true);
+      window.setTimeout(() => {
+        const resp =
+          mode === "start"
+            ? startBotClueLetter(completedClues, secretWord, persona)
+            : respondToHumanLetter(wordForBot, completedClues, secretWord, persona);
+        applyBotResponse(resp, wordForBot, mode);
+        setIsBotThinking(false);
+      }, 260);
+      return;
+    }
+
+    setIsBotThinking(true);
+    try {
+      const res = await fetch("/api/ai/clue-letter", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          secretWord,
+          currentWord: wordForBot,
+          existingClues: completedClues,
+          persona,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        code?: string;
+        reaction?: "jibber" | "jabble";
+        action?: "letter" | "stop";
+        letter?: string;
+        targetHint?: string;
+        message?: string;
+      };
+
+      if (!res.ok) {
+        setAiNotice({
+          status: res.status,
+          code: data.code || "unavailable",
+          message:
+            data.error ||
+            (res.status === 403
+              ? "AI is currently disabled for this app."
+              : res.status === 429
+              ? "AI quota or rate limit reached."
+              : "AI is temporarily unavailable."),
+          pendingAction: { mode, wordForBot },
+        });
+        setIsBotThinking(false);
+        return;
+      }
+
+      const resp: BotLetterResponse = {
+        reaction: data.reaction === "jabble" ? "jabble" : "jibber",
+        action: data.action === "stop" ? "stop" : "letter",
+        letter: typeof data.letter === "string" ? data.letter.slice(0, 1).toUpperCase() : undefined,
+        targetHint: data.targetHint,
+        message: typeof data.message === "string" ? data.message : "Jibber!",
+      };
+      applyBotResponse(resp, wordForBot, mode);
+    } catch {
+      setAiNotice({
+        status: 503,
+        code: "unavailable",
+        message: "Could not reach the AI service. Retry or continue with the offline bot.",
+        pendingAction: { mode, wordForBot },
+      });
+    } finally {
+      setIsBotThinking(false);
+    }
+  };
+
+  const handleLockSecretWord = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = secretWordInput.toUpperCase().replace(/[^A-Z]/g, "").trim();
+    if (!cleaned) return;
+    playTapPop(2);
+    triggerHaptic("medium");
+    setSecretWord(cleaned);
+    setSecretWordInput("");
+    setRevealSecret(false);
   };
 
   const lockCurrentClue = (caller: "human" | "bot", customBotText?: string) => {
@@ -85,15 +255,12 @@ export function HumanGuesserTurn({
     const nextClues = [...completedClues, wordToLock];
     playStopLock(nextClues.length - 1);
     triggerHaptic("medium");
+    setAiNotice(null);
 
     appendMessage({
       sender: caller,
       kind: "stop",
-      text:
-        customBotText ||
-        (caller === "human"
-          ? `STOP! Clue ${nextClues.length} locked: "${wordToLock}"`
-          : `STOP! Clue ${nextClues.length} locked: "${wordToLock}"`),
+      text: customBotText || `STOP! Clue ${nextClues.length} locked: "${wordToLock}"`,
     });
 
     setCompletedClues(nextClues);
@@ -141,22 +308,7 @@ export function HumanGuesserTurn({
 
   const handleBotStartClue = () => {
     if (allCluesDone || isBotThinking || currentWord.length > 0) return;
-    setIsBotThinking(true);
-    window.setTimeout(() => {
-      const resp = startBotClueLetter(completedClues, secretWord || undefined, persona);
-      const letter = resp.letter || "S";
-      setCurrentWord(letter);
-      playJibberChime(comboStep);
-      triggerHaptic("light");
-      appendMessage({
-        sender: "bot",
-        kind: "letter",
-        letter,
-        text: resp.message,
-      });
-      setIsBotThinking(false);
-      inputRef.current?.focus();
-    }, 320);
+    void requestBotTurn("start", "");
   };
 
   const handleSendLetter = (e?: React.FormEvent) => {
@@ -178,61 +330,71 @@ export function HumanGuesserTurn({
       text: `Added "${clean}" → ${updatedWord}`,
     });
 
-    setIsBotThinking(true);
-    window.setTimeout(() => {
-      const resp = respondToHumanLetter(
-        updatedWord,
-        completedClues,
-        secretWord || undefined,
-        persona
-      );
-
-      if (resp.reaction === "jabble") {
-        setJabblesCount((j) => j + 1);
-        playJabbleWobble();
-        triggerHaptic("medium");
-      } else {
-        playJibberChime(comboStep + 1);
-        triggerHaptic("light");
-      }
-
-      if (resp.action === "stop") {
-        // Bot decides to STOP and lock the clue word
-        setIsBotThinking(false);
-        const nextClues = [...completedClues, updatedWord];
-        playStopLock(nextClues.length - 1);
-        appendMessage({
-          sender: "bot",
-          kind: "stop",
-          text: `${resp.message} (${updatedWord})`,
-        });
-        setCompletedClues(nextClues);
-        setCurrentWord("");
-        setComboStep((c) => c + 1);
-        if (nextClues.length < 3) {
-          appendMessage({
-            sender: "system",
-            kind: "info",
-            text: `Clue ${nextClues.length + 1} of 3 ready — send the first letter!`,
-          });
-        }
-      } else if (resp.letter) {
-        const nextWord = updatedWord + resp.letter;
-        setCurrentWord(nextWord);
-        setComboStep((c) => c + 1);
-        appendMessage({
-          sender: "bot",
-          kind: resp.reaction,
-          letter: resp.letter,
-          text: `${resp.message} → "${resp.letter}"`,
-        });
-        setIsBotThinking(false);
-        inputRef.current?.focus();
-      } else {
-        setIsBotThinking(false);
-      }
-    }, 360);
+    void requestBotTurn("respond", updatedWord);
   };
+
+  // Required Secret Word Gate before clue spelling begins
+  if (!secretWord) {
+    return (
+      <div className="animate-slide-up flex flex-1 flex-col justify-between gap-4">
+        <div className="rounded-3xl border border-[#1C1528]/10 bg-white p-5 shadow-sm">
+          <div className="flex items-center justify-between">
+            <span className="rounded-full bg-[#FF5A36]/12 px-2.5 py-0.5 text-xs font-extrabold text-[#FF5A36]">
+              Round {roundNumber} • {clueGiverName} + {personaName}
+            </span>
+            <span className="flex items-center gap-1 text-xs font-bold text-[#645876]">
+              <Lock className="h-3.5 w-3.5 text-[#FF5A36]" />
+              Required
+            </span>
+          </div>
+
+          <h2 className="mt-3 font-display text-2xl font-bold text-[#1C1528]">
+            Enter the Secret Word
+          </h2>
+          <p className="mt-1 text-sm text-[#645876]">
+            Hide the screen from <strong className="text-[#1C1528]">{guesserName}</strong>!{" "}
+            {personaName} needs the secret word to help you spell related clues (exact or phonetic).
+          </p>
+
+          <form onSubmit={handleLockSecretWord} className="mt-5 space-y-3">
+            <div className="relative">
+              <input
+                type={revealSecret ? "text" : "password"}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="characters"
+                value={secretWordInput}
+                onChange={(e) =>
+                  setSecretWordInput(e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 32))
+                }
+                placeholder="Type secret card word..."
+                aria-label="Required secret word"
+                required
+                className="min-h-[54px] w-full rounded-2xl border-2 border-[#1C1528]/12 bg-[#FFF8F0] pl-4 pr-12 font-display text-xl font-bold uppercase tracking-widest text-[#1C1528] placeholder:font-sans placeholder:text-sm placeholder:font-medium placeholder:normal-case placeholder:tracking-normal placeholder:text-[#645876]/55 focus:border-[#FF5A36] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setRevealSecret((v) => !v)}
+                aria-label={revealSecret ? "Hide secret word" : "Show secret word"}
+                className="btn-tactile absolute right-2 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-xl text-[#645876] hover:bg-[#1C1528]/5 cursor-pointer"
+              >
+                {revealSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              disabled={secretWordInput.trim().length === 0}
+              className="btn-tactile flex w-full min-h-[56px] items-center justify-center gap-2 rounded-2xl bg-[#FF5A36] px-6 py-3 font-display text-lg font-bold text-white shadow-md shadow-[#FF5A36]/30 disabled:opacity-40 cursor-pointer"
+            >
+              <Lock className="h-5 w-5" />
+              <span>Lock Secret Word &amp; Start Clues</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-1 flex-col min-h-0">
@@ -247,34 +409,11 @@ export function HumanGuesserTurn({
               {clueGiverName} + {personaName}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowSecretInput((v) => !v)}
-            className="btn-tactile flex items-center gap-1 rounded-full border border-[#1C1528]/12 bg-[#FFF8F0] px-2.5 py-1 text-[11px] font-bold text-[#645876] cursor-pointer"
-          >
-            <EyeOff className="h-3 w-3" />
-            {secretWord ? "Secret Set" : "Secret Word"}
-          </button>
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#0EA5A0]/12 px-2.5 py-0.5 text-[11px] font-bold text-[#0A827E]">
+            <Lock className="h-3 w-3" />
+            {useOfflineFallback ? "Offline Mode" : "AI Active"}
+          </span>
         </div>
-
-        {showSecretInput && (
-          <div className="animate-slide-up mb-2.5 flex items-center gap-2 rounded-2xl bg-[#FFF8F0] p-2 border border-[#FF5A36]/20">
-            <input
-              type="password"
-              value={secretWord}
-              onChange={(e) => setSecretWord(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))}
-              placeholder="Optional secret card word..."
-              className="w-full bg-transparent px-2 text-sm font-bold text-[#1C1528] placeholder:font-normal placeholder:text-[#645876]/60 focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => setShowSecretInput(false)}
-              className="btn-tactile rounded-xl bg-[#1C1528] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
-            >
-              Hide
-            </button>
-          </div>
-        )}
 
         {/* Required Top Jibber & Jabble Buttons for the Human */}
         <div className="grid grid-cols-2 gap-2">
@@ -346,8 +485,55 @@ export function HumanGuesserTurn({
         </div>
       )}
 
+      {/* AI Error / Disabled / Quota / Auth Banner */}
+      {aiNotice && (
+        <div className="animate-slide-up mt-2 rounded-2xl border border-[#FFB800]/50 bg-[#FFF4D6] p-3 text-xs text-[#92400E]">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D97706]" />
+            <div className="flex-1">
+              <p className="font-bold">{aiNotice.message}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {aiNotice.status === 401 && (
+                  <Link
+                    href="/auth"
+                    className="btn-tactile rounded-xl bg-[#1C1528] px-3 py-1.5 text-[11px] font-extrabold text-white"
+                  >
+                    Sign In for AI
+                  </Link>
+                )}
+                {aiNotice.pendingAction && aiNotice.status !== 401 && aiNotice.status !== 403 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pending = aiNotice.pendingAction!;
+                      void requestBotTurn(pending.mode, pending.wordForBot, false);
+                    }}
+                    className="btn-tactile rounded-xl bg-[#1C1528] px-3 py-1.5 text-[11px] font-extrabold text-white cursor-pointer"
+                  >
+                    Retry AI
+                  </button>
+                )}
+                {aiNotice.pendingAction && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pending = aiNotice.pendingAction!;
+                      setUseOfflineFallback(true);
+                      void requestBotTurn(pending.mode, pending.wordForBot, true);
+                    }}
+                    className="btn-tactile rounded-xl bg-white px-3 py-1.5 text-[11px] font-extrabold text-[#1C1528] border border-[#1C1528]/15 cursor-pointer"
+                  >
+                    Continue Offline
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Messages-style Chat Interface */}
-      <div className="mt-2 flex-1 overflow-y-auto rounded-3xl border border-[#1C1528]/8 bg-white/75 p-3 space-y-2.5 min-h-[190px] max-h-[340px]">
+      <div className="mt-2 flex-1 overflow-y-auto rounded-3xl border border-[#1C1528]/8 bg-white/75 p-3 space-y-2.5 min-h-[175px] max-h-[320px]">
         {messages.map((m) => {
           if (m.sender === "system") {
             return (
@@ -416,57 +602,63 @@ export function HumanGuesserTurn({
         <div ref={feedEndRef} />
       </div>
 
-      {/* Bottom Thumb Zone Controls */}
+      {/* Bottom Thumb Zone Controls — STOP button directly below Submit button */}
       <div className="mt-3 rounded-3xl border border-[#1C1528]/10 bg-white p-3 shadow-md">
         {!allCluesDone ? (
           <div className="space-y-2.5">
-            <form onSubmit={handleSendLetter} className="flex items-center gap-2">
-              <input
-                ref={inputRef}
-                type="text"
-                inputMode="text"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="characters"
-                maxLength={2}
-                value={letterInput}
-                onChange={(e) => {
-                  const val = e.target.value.toUpperCase().replace(/[^A-Z]/g, "");
-                  setLetterInput(val.slice(-1));
-                }}
-                placeholder={`Clue ${activeClueNum} letter...`}
-                aria-label="Enter next letter"
-                className="min-h-[52px] flex-1 rounded-2xl border-2 border-[#1C1528]/12 bg-[#FFF8F0] px-4 text-center font-display text-2xl font-bold uppercase tracking-widest text-[#1C1528] placeholder:font-sans placeholder:text-sm placeholder:font-semibold placeholder:tracking-normal placeholder:text-[#645876]/60 focus:border-[#FF5A36] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!letterInput || isBotThinking}
-                className="btn-tactile flex min-h-[52px] min-w-[56px] items-center justify-center rounded-2xl bg-[#FF5A36] px-4 font-bold text-white shadow-sm shadow-[#FF5A36]/30 disabled:opacity-40 cursor-pointer"
-                aria-label="Send letter"
-              >
-                <Send className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
-                disabled={currentWord.length === 0 || isBotThinking}
-                onClick={() => lockCurrentClue("human")}
-                className="btn-tactile flex min-h-[52px] items-center justify-center gap-1.5 rounded-2xl bg-[#1C1528] px-4 text-sm font-extrabold text-white shadow-sm disabled:opacity-35 cursor-pointer"
-              >
-                <OctagonX className="h-4 w-4 text-[#FF5A36]" />
-                <span>STOP</span>
-              </button>
-            </form>
+            <form onSubmit={handleSendLetter} className="flex items-stretch gap-2.5">
+              <div className="flex flex-1 flex-col gap-2">
+                <input
+                  ref={inputRef}
+                  type="text"
+                  inputMode="text"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="characters"
+                  maxLength={2}
+                  value={letterInput}
+                  onChange={(e) => {
+                    const val = e.target.value.toUpperCase().replace(/[^A-Z]/g, "");
+                    setLetterInput(val.slice(-1));
+                  }}
+                  placeholder={`Clue ${activeClueNum} letter...`}
+                  aria-label="Enter next letter"
+                  className="min-h-[52px] w-full flex-1 rounded-2xl border-2 border-[#1C1528]/12 bg-[#FFF8F0] px-4 text-center font-display text-2xl font-bold uppercase tracking-widest text-[#1C1528] placeholder:font-sans placeholder:text-sm placeholder:font-semibold placeholder:tracking-normal placeholder:text-[#645876]/60 focus:border-[#FF5A36] focus:outline-none"
+                />
+                {currentWord.length === 0 && (
+                  <button
+                    type="button"
+                    disabled={isBotThinking}
+                    onClick={handleBotStartClue}
+                    className="btn-tactile w-full min-h-[44px] rounded-2xl border border-[#FF5A36]/30 bg-[#FFF8F0] px-3 py-2 text-xs font-extrabold text-[#FF5A36] cursor-pointer"
+                  >
+                    Let {personaName} start Clue {activeClueNum}
+                  </button>
+                )}
+              </div>
 
-            {currentWord.length === 0 && (
-              <button
-                type="button"
-                disabled={isBotThinking}
-                onClick={handleBotStartClue}
-                className="btn-tactile w-full min-h-[44px] rounded-2xl border border-[#FF5A36]/30 bg-[#FFF8F0] px-3 py-2 text-xs font-extrabold text-[#FF5A36] cursor-pointer"
-              >
-                Let {personaName} pick the first letter for Clue {activeClueNum}
-              </button>
-            )}
+              {/* Submit button with STOP button directly below it */}
+              <div className="flex w-[112px] shrink-0 flex-col gap-2">
+                <button
+                  type="submit"
+                  disabled={!letterInput || isBotThinking}
+                  className="btn-tactile flex min-h-[52px] w-full items-center justify-center gap-1.5 rounded-2xl bg-[#FF5A36] px-3 text-sm font-extrabold text-white shadow-sm shadow-[#FF5A36]/30 disabled:opacity-40 cursor-pointer"
+                  aria-label="Submit letter"
+                >
+                  <Send className="h-4 w-4" />
+                  <span>Submit</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={currentWord.length === 0 || isBotThinking}
+                  onClick={() => lockCurrentClue("human")}
+                  className="btn-tactile flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-2xl bg-[#1C1528] px-3 text-sm font-extrabold text-white shadow-sm disabled:opacity-35 cursor-pointer"
+                >
+                  <OctagonX className="h-4 w-4 text-[#FF5A36]" />
+                  <span>STOP</span>
+                </button>
+              </div>
+            </form>
           </div>
         ) : (
           <div className="space-y-3">

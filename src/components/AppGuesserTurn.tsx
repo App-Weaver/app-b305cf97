@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Bot, Check, Sparkles, X } from "lucide-react";
+import Link from "next/link";
+import { AlertTriangle, Bot, Check, Sparkles, X } from "lucide-react";
 import { guessWordFromClues, type BotGuessResult, type BotPersonaId } from "@/lib/word-engine";
 import { playJibberChime, playTapPop, triggerHaptic } from "@/lib/sound-engine";
 
@@ -10,6 +11,12 @@ interface AppGuesserTurnProps {
   persona: BotPersonaId;
   personaName: string;
   onRoundVerdict: (won: boolean, clues: string[], botGuess: string) => void;
+}
+
+interface AiErrorBanner {
+  status: number;
+  code: string;
+  message: string;
 }
 
 export function AppGuesserTurn({
@@ -22,39 +29,99 @@ export function AppGuesserTurn({
   const [clue2, setClue2] = useState("");
   const [clue3, setClue3] = useState("");
   const [isThinking, setIsThinking] = useState(false);
-  const [guessResult, setGuessResult] = useState<BotGuessResult | null>(null);
+  const [guessResult, setGuessResult] = useState<(BotGuessResult & { source: "ai" | "offline" }) | null>(null);
+  const [aiError, setAiError] = useState<AiErrorBanner | null>(null);
 
   const canSubmit =
     clue1.trim().length > 0 && clue2.trim().length > 0 && clue3.trim().length > 0;
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSubmit || isThinking) return;
-
-    const clues: [string, string, string] = [
-      clue1.trim().toUpperCase(),
-      clue2.trim().toUpperCase(),
-      clue3.trim().toUpperCase(),
-    ];
-
-    playTapPop(2);
-    triggerHaptic("medium");
-    setIsThinking(true);
-
-    window.setTimeout(() => {
-      const result = guessWordFromClues(clues, persona);
-      setGuessResult(result);
-      setIsThinking(false);
-      playJibberChime(4);
-      triggerHaptic("light");
-    }, 420);
-  };
-
-  const submittedClues = [
+  const submittedClues: [string, string, string] = [
     clue1.trim().toUpperCase(),
     clue2.trim().toUpperCase(),
     clue3.trim().toUpperCase(),
   ];
+
+  const runOfflineGuess = () => {
+    setAiError(null);
+    playTapPop(2);
+    triggerHaptic("light");
+    const result = guessWordFromClues(submittedClues, persona);
+    setGuessResult({ ...result, source: "offline" });
+    playJibberChime(4);
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!canSubmit || isThinking) return;
+
+    playTapPop(2);
+    triggerHaptic("medium");
+    setAiError(null);
+    setIsThinking(true);
+
+    try {
+      const res = await fetch("/api/ai/guess-word", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clues: submittedClues,
+          persona,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        code?: string;
+        guess?: string;
+        confidence?: number;
+        banter?: string;
+      };
+
+      if (!res.ok) {
+        setAiError({
+          status: res.status,
+          code: data.code || "unavailable",
+          message:
+            data.error ||
+            (res.status === 403
+              ? "AI guessing is currently disabled for this app."
+              : res.status === 429
+              ? "AI quota or rate limit reached."
+              : "AI guessing is temporarily unavailable."),
+        });
+        setIsThinking(false);
+        return;
+      }
+
+      if (typeof data.guess === "string" && data.guess.trim().length > 0) {
+        setGuessResult({
+          guess: data.guess.trim().toUpperCase(),
+          confidence: typeof data.confidence === "number" ? data.confidence : 82,
+          banter:
+            typeof data.banter === "string"
+              ? data.banter
+              : `My circuits are tingling... Is it ${data.guess.trim().toUpperCase()}?`,
+          source: "ai",
+        });
+        playJibberChime(4);
+        triggerHaptic("light");
+      } else {
+        setAiError({
+          status: 503,
+          code: "unavailable",
+          message: "AI did not return a guess. Retry or use the offline bot.",
+        });
+      }
+    } catch {
+      setAiError({
+        status: 503,
+        code: "unavailable",
+        message: "Could not reach the AI service. Retry or use the offline bot.",
+      });
+    } finally {
+      setIsThinking(false);
+    }
+  };
 
   return (
     <div className="flex flex-1 flex-col justify-between gap-4">
@@ -76,7 +143,7 @@ export function AppGuesserTurn({
         <p className="text-sm text-[#645876]">
           {guessResult
             ? "Check your secret word and tell the bot if it nailed it."
-            : "Both humans collaborate on 3 clue words, then enter them below."}
+            : "Both humans collaborate on 3 clue words, then submit them for AI guessing."}
         </p>
       </div>
 
@@ -107,6 +174,43 @@ export function AppGuesserTurn({
                 />
               </div>
             ))}
+
+            {aiError && (
+              <div className="animate-slide-up rounded-2xl border border-[#FFB800]/50 bg-[#FFF4D6] p-3 text-xs text-[#92400E]">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D97706]" />
+                  <div className="flex-1">
+                    <p className="font-bold">{aiError.message}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {aiError.status === 401 && (
+                        <Link
+                          href="/auth"
+                          className="btn-tactile rounded-xl bg-[#1C1528] px-3 py-1.5 text-[11px] font-extrabold text-white"
+                        >
+                          Sign In for AI
+                        </Link>
+                      )}
+                      {aiError.status !== 401 && aiError.status !== 403 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSubmit()}
+                          className="btn-tactile rounded-xl bg-[#1C1528] px-3 py-1.5 text-[11px] font-extrabold text-white cursor-pointer"
+                        >
+                          Retry AI
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={runOfflineGuess}
+                        className="btn-tactile rounded-xl bg-white px-3 py-1.5 text-[11px] font-extrabold text-[#1C1528] border border-[#1C1528]/15 cursor-pointer"
+                      >
+                        Guess with Offline Bot
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Bottom Thumb Zone Submit */}
@@ -144,9 +248,14 @@ export function AppGuesserTurn({
             <h3 className="mt-2 font-display text-3xl sm:text-4xl font-bold text-[#1C1528]">
               Is it <span className="text-[#FF5A36]">{guessResult.guess}</span>?
             </h3>
-            <span className="mt-2 rounded-full bg-[#0EA5A0]/12 px-3 py-0.5 text-xs font-bold text-[#0A827E]">
-              {guessResult.confidence}% confident
-            </span>
+            <div className="mt-2 flex items-center gap-2">
+              <span className="rounded-full bg-[#0EA5A0]/12 px-3 py-0.5 text-xs font-bold text-[#0A827E]">
+                {guessResult.confidence}% confident
+              </span>
+              <span className="rounded-full bg-[#1C1528]/8 px-2.5 py-0.5 text-[11px] font-bold text-[#645876]">
+                {guessResult.source === "ai" ? "AI Guess" : "Offline Guess"}
+              </span>
+            </div>
           </div>
 
           {/* Bottom Thumb Zone Yes / No Buttons */}
