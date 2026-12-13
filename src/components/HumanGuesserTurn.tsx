@@ -28,6 +28,7 @@ import {
   playTapPop,
   triggerHaptic,
 } from "@/lib/sound-engine";
+import { loadHumanTurn, saveHumanTurn } from "@/lib/active-game-storage";
 
 export interface ChatMessage {
   id: string;
@@ -53,6 +54,7 @@ interface HumanGuesserTurnProps {
   clueGiverName: string;
   persona: BotPersonaId;
   personaName: string;
+  isSignedIn: boolean;
   onRoundVerdict: (won: boolean, clues: string[], jabblesCount: number) => void;
 }
 
@@ -62,6 +64,7 @@ export function HumanGuesserTurn({
   clueGiverName,
   persona,
   personaName,
+  isSignedIn,
   onRoundVerdict,
 }: HumanGuesserTurnProps) {
   const [secretWordInput, setSecretWordInput] = useState("");
@@ -88,12 +91,66 @@ export function HumanGuesserTurn({
   ]);
 
   const [showVerdictModal, setShowVerdictModal] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+  const [resumedPending, setResumedPending] = useState<{
+    mode: "start" | "respond";
+    wordForBot: string;
+  } | null>(null);
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const allCluesDone = completedClues.length >= 3;
   const activeClueNum = Math.min(3, completedClues.length + 1);
+
+  useEffect(() => {
+    const saved = loadHumanTurn(roundNumber);
+    if (saved) {
+      setSecretWord(saved.secretWord);
+      setCompletedClues(saved.completedClues);
+      setCurrentWord(saved.currentWord);
+      setJabblesCount(saved.jabblesCount);
+      setComboStep(saved.comboStep);
+      if (saved.messages.length > 0) {
+        setMessages(saved.messages);
+      }
+      if (saved.pendingAction) {
+        setResumedPending(saved.pendingAction);
+      }
+    }
+    setHydrated(true);
+  }, [roundNumber]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveHumanTurn({
+      roundNumber,
+      secretWord,
+      completedClues,
+      currentWord,
+      jabblesCount,
+      comboStep,
+      messages,
+      pendingAction: aiNotice?.pendingAction ?? resumedPending ?? null,
+    });
+  }, [
+    hydrated,
+    roundNumber,
+    secretWord,
+    completedClues,
+    currentWord,
+    jabblesCount,
+    comboStep,
+    messages,
+    aiNotice,
+    resumedPending,
+  ]);
+
+  useEffect(() => {
+    if (isSignedIn && aiNotice?.status === 401) {
+      setAiNotice(null);
+    }
+  }, [isSignedIn, aiNotice?.status]);
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -236,6 +293,14 @@ export function HumanGuesserTurn({
       setIsBotThinking(false);
     }
   };
+
+  useEffect(() => {
+    if (!hydrated || !isSignedIn || !secretWord || !resumedPending || isBotThinking) return;
+    const pending = resumedPending;
+    setResumedPending(null);
+    void requestBotTurn(pending.mode, pending.wordForBot);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated, isSignedIn, secretWord, resumedPending, isBotThinking]);
 
   const handleLockSecretWord = (e: React.FormEvent) => {
     e.preventDefault();

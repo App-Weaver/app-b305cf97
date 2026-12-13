@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getNeonAuth, isAuthConfigured } from "@/lib/auth";
 
+export const dynamic = "force-dynamic";
+
 type RouteContext = {
   params: Promise<{ path: string[] }>;
 };

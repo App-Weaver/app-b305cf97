@@ -2,13 +2,12 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { ArrowLeft, Bot, Lock, Mail, User } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
+import { loadActiveGame } from "@/lib/active-game-storage";
 import { playTapPop } from "@/lib/sound-engine";
 
 export default function AuthPage() {
-  const router = useRouter();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -17,8 +16,10 @@ export default function AuthPage() {
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [authConfigured, setAuthConfigured] = useState<boolean | null>(null);
+  const [hasSavedGame, setHasSavedGame] = useState(false);
 
   useEffect(() => {
+    setHasSavedGame(Boolean(loadActiveGame()));
     fetch("/api/config-status")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -56,8 +57,9 @@ export default function AuthPage() {
           return;
         }
       }
-      router.push("/");
-      router.refresh();
+      // Use full page navigation so freshly set Neon Auth session cookies
+      // are sent immediately to the Server Component without stale router cache.
+      window.location.assign("/");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed.");
       setLoading(false);
@@ -104,8 +106,13 @@ export default function AuthPage() {
             {mode === "signin" ? "Welcome Back!" : "Join Jibber Jabble"}
           </h1>
           <p className="mt-1 text-sm text-[#645876]">
-            Sync your Mastery Rank, Bot Personas, and game history across devices.
+            Sign in to unlock AI clues &amp; guessing and sync your stats across devices.
           </p>
+          {hasSavedGame && (
+            <div className="mt-2.5 inline-flex items-center rounded-full bg-[#0EA5A0]/12 px-3 py-1 text-[11px] font-bold text-[#0EA5A0]">
+              Active game saved — you&apos;ll resume right where you left off
+            </div>
+          )}
         </div>
 
         {authConfigured === false && (

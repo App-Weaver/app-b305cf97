@@ -1,15 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, Bot, Check, Sparkles, X } from "lucide-react";
 import { guessWordFromClues, type BotGuessResult, type BotPersonaId } from "@/lib/word-engine";
 import { playJibberChime, playTapPop, triggerHaptic } from "@/lib/sound-engine";
+import { loadAppTurn, saveAppTurn } from "@/lib/active-game-storage";
 
 interface AppGuesserTurnProps {
   roundNumber: number;
   persona: BotPersonaId;
   personaName: string;
+  isSignedIn: boolean;
   onRoundVerdict: (won: boolean, clues: string[], botGuess: string) => void;
 }
 
@@ -23,6 +25,7 @@ export function AppGuesserTurn({
   roundNumber,
   persona,
   personaName,
+  isSignedIn,
   onRoundVerdict,
 }: AppGuesserTurnProps) {
   const [clue1, setClue1] = useState("");
@@ -31,6 +34,35 @@ export function AppGuesserTurn({
   const [isThinking, setIsThinking] = useState(false);
   const [guessResult, setGuessResult] = useState<(BotGuessResult & { source: "ai" | "offline" }) | null>(null);
   const [aiError, setAiError] = useState<AiErrorBanner | null>(null);
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    const saved = loadAppTurn(roundNumber);
+    if (saved) {
+      setClue1(saved.clue1);
+      setClue2(saved.clue2);
+      setClue3(saved.clue3);
+      setGuessResult(saved.guessResult);
+    }
+    setHydrated(true);
+  }, [roundNumber]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveAppTurn({
+      roundNumber,
+      clue1,
+      clue2,
+      clue3,
+      guessResult,
+    });
+  }, [hydrated, roundNumber, clue1, clue2, clue3, guessResult]);
+
+  useEffect(() => {
+    if (isSignedIn && aiError?.status === 401) {
+      setAiError(null);
+    }
+  }, [isSignedIn, aiError?.status]);
 
   const canSubmit =
     clue1.trim().length > 0 && clue2.trim().length > 0 && clue3.trim().length > 0;

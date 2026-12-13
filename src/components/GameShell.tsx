@@ -41,6 +41,12 @@ import {
   triggerHaptic,
 } from "@/lib/sound-engine";
 import type { BotPersonaId } from "@/lib/word-engine";
+import {
+  clearActiveGame,
+  clearTurnStorage,
+  loadActiveGame,
+  saveActiveGame,
+} from "@/lib/active-game-storage";
 import { ClockwiseCirclePicker, getSeatDisplayName } from "./ClockwiseCirclePicker";
 import { HumanGuesserTurn } from "./HumanGuesserTurn";
 import { AppGuesserTurn } from "./AppGuesserTurn";
@@ -91,11 +97,77 @@ export function GameShell({ initialUser, authConfigured, dbConfigured }: GameShe
   const [syncStatus, setSyncStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
   useEffect(() => {
+    setUser(initialUser);
+  }, [initialUser]);
+
+  useEffect(() => {
+    if (!authConfigured || initialUser) return;
+    let active = true;
+    authClient
+      .getSession()
+      .then((res) => {
+        if (!active) return;
+        const sessionUser = res?.data?.user;
+        if (sessionUser?.id) {
+          setUser({
+            id: sessionUser.id,
+            email: sessionUser.email ?? null,
+            name: sessionUser.name ?? null,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [authConfigured, initialUser]);
+
+  useEffect(() => {
+    const saved = loadActiveGame();
+    if (saved) {
+      setAppSeat(saved.appSeat);
+      setTotalRounds(saved.totalRounds);
+      setSelectedPersona(saved.selectedPersona);
+      setRoundIndex(saved.roundIndex);
+      setScore(saved.score);
+      setStreak(saved.streak);
+      setBestRunStreak(saved.bestRunStreak);
+      setRoundsHistory(saved.roundsHistory);
+      setScreen("playing");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (screen !== "playing") return;
+    saveActiveGame({
+      screen: "playing",
+      appSeat,
+      totalRounds,
+      selectedPersona,
+      roundIndex,
+      score,
+      streak,
+      bestRunStreak,
+      roundsHistory,
+    });
+  }, [
+    screen,
+    appSeat,
+    totalRounds,
+    selectedPersona,
+    roundIndex,
+    score,
+    streak,
+    bestRunStreak,
+    roundsHistory,
+  ]);
+
+  useEffect(() => {
     setMutedState(isMuted());
     const local = loadLocalMeta();
     setMeta(local);
 
-    if (initialUser && dbConfigured) {
+    if (user && dbConfigured) {
       fetch("/api/profile")
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
@@ -126,7 +198,7 @@ export function GameShell({ initialUser, authConfigured, dbConfigured }: GameShe
         })
         .catch(() => {});
     }
-  }, [initialUser, dbConfigured]);
+  }, [user, dbConfigured]);
 
   const activePersonaMeta = useMemo(
     () => BOT_PERSONAS.find((p) => p.id === selectedPersona) ?? BOT_PERSONAS[0],
@@ -161,6 +233,7 @@ export function GameShell({ initialUser, authConfigured, dbConfigured }: GameShe
   const startNewGame = useCallback(() => {
     playTapPop(3);
     triggerHaptic("medium");
+    clearActiveGame();
     setRoundIndex(0);
     setScore(0);
     setStreak(0);
@@ -201,6 +274,7 @@ export function GameShell({ initialUser, authConfigured, dbConfigured }: GameShe
       );
       setMeta(next);
       saveLocalMeta(next);
+      clearActiveGame();
       setNewlyUnlockedPersonas(unlocked);
       setScreen("summary");
 
@@ -294,6 +368,7 @@ export function GameShell({ initialUser, authConfigured, dbConfigured }: GameShe
 
   const handleEffectDone = useCallback(() => {
     setEffect(null);
+    clearTurnStorage();
     if (roundIndex + 1 >= totalRounds) {
       finishGame(roundsHistory, score, bestRunStreak);
     } else {
@@ -333,6 +408,7 @@ export function GameShell({ initialUser, authConfigured, dbConfigured }: GameShe
           onClick={() => {
             if (screen !== "setup") {
               playTapPop(0);
+              clearActiveGame();
               setScreen("setup");
             }
           }}
@@ -570,6 +646,7 @@ export function GameShell({ initialUser, authConfigured, dbConfigured }: GameShe
               roundNumber={roundIndex + 1}
               persona={selectedPersona}
               personaName={activePersonaMeta.name}
+              isSignedIn={Boolean(user)}
               onRoundVerdict={(won, clues, botGuess) =>
                 handleRoundOutcome(won, clues, { botGuess })
               }
@@ -582,6 +659,7 @@ export function GameShell({ initialUser, authConfigured, dbConfigured }: GameShe
               clueGiverName={humanClueGiverName}
               persona={selectedPersona}
               personaName={activePersonaMeta.name}
+              isSignedIn={Boolean(user)}
               onRoundVerdict={(won, clues, jabblesCount) =>
                 handleRoundOutcome(won, clues, { jabblesCount })
               }
