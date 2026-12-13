@@ -157,7 +157,7 @@ export async function POST(request: Request) {
 
   // Keep instructions strictly <= 400 chars per runtime AI spec.
   const instructions =
-    "Jibber Jabble clue partner. Spell ONE clue word related to the secret word (never the secret word or a prior clue). Say STOP as soon as the letters read OR sound phonetically like a finished related word (e.g. CHEEZ, BREEZ, FONE, HOT, WAVE) — do not add extra suffixes. Output ONLY:\nCOMPLETE: YES|NO\nWORD: <WORD>\nREACTION: JIBBER|JABBLE\nACTION: STOP|LETTER <A-Z>";
+    "Jibber Jabble clue partner. Always prefer SIMPLE, EVERYDAY, COMMON English words (never rare or obscure words) related to the secret word (never the secret word or a prior clue). Say STOP as soon as the letters read OR sound phonetically like a finished common related word. Output ONLY:\nCOMPLETE: YES|NO\nWORD: <WORD>\nREACTION: JIBBER|JABBLE\nACTION: STOP|LETTER <A-Z>";
 
   const inputLines = [
     `Secret word: ${secretWord}`,
@@ -166,8 +166,8 @@ export async function POST(request: Request) {
       ? [`Your previous intended clue word: ${previousTargetHint}`]
       : []),
     mode === "start"
-      ? `Task: Pick a fresh, obvious 1-word clue (3-7 letters) strongly related to "${secretWord}" that is NOT in completed clues. Output COMPLETE: NO, WORD: <that word>, REACTION: JIBBER, and ACTION: LETTER <first letter of WORD>.`
-      : `Current letters spelled so far: "${currentWord}"\nTask:\n1. First, say "${currentWord}" out loud. If "${currentWord}" is 3+ letters AND is already spelled close enough OR sounds phonetically close to a finished clue word related to "${secretWord}" (for example CHEEZ=CHEESE, BREEZ=BREEZE, FONE=PHONE, NITE=NIGHT, KOOL=COOL, KAT=CAT, or an exact finished word like HOT, SUN, WAVE, RED, COLD), STOP IMMEDIATELY: output COMPLETE: YES, WORD: ${currentWord}, REACTION: JIBBER, ACTION: STOP. Do NOT keep adding unnecessary letters or suffixes (like S, E, Y, ER, ING) once the clue is already recognizable when spoken!\n2. Only if "${currentWord}" is clearly still an incomplete fragment that does NOT yet sound like a finished related word, output COMPLETE: NO, WORD: <closest related word starting with "${currentWord}" (exact or phonetic)>, REACTION: JIBBER or JABBLE, and ACTION: LETTER <the single next letter after "${currentWord}">.`,
+      ? `Task: Pick a SIMPLE, everyday, common 1-word English clue (3-6 letters, basic vocabulary anyone knows — avoid rare, technical, or obscure words) strongly related to "${secretWord}" that is NOT in completed clues. Output COMPLETE: NO, WORD: <that simple word>, REACTION: JIBBER, and ACTION: LETTER <first letter of WORD>.`
+      : `Current letters spelled so far: "${currentWord}"\nTask:\n1. First, say "${currentWord}" out loud. If "${currentWord}" is 3+ letters AND is already spelled close enough OR sounds phonetically close to a finished simple/common clue word related to "${secretWord}" (for example CHEEZ=CHEESE, BREEZ=BREEZE, FONE=PHONE, NITE=NIGHT, KOOL=COOL, KAT=CAT, or an exact common word like HOT, SUN, WAVE, RED, COLD), STOP IMMEDIATELY: output COMPLETE: YES, WORD: ${currentWord}, REACTION: JIBBER, ACTION: STOP. Do NOT add unnecessary letters or suffixes once the clue is recognizable when spoken!\n2. Only if "${currentWord}" is still an incomplete fragment, pick the simplest, most common everyday English word related to "${secretWord}" starting with "${currentWord}" (exact or close phonetic spelling — avoid rare/obscure words). Output COMPLETE: NO, WORD: <simple common word>, REACTION: JIBBER or JABBLE, and ACTION: LETTER <the single next letter after "${currentWord}">.`,
   ];
 
   const aiResult = await callRuntimeAi({

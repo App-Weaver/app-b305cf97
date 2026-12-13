@@ -348,13 +348,21 @@ export function respondToHumanLetter(
     }
   }
 
-  // Prefer related matches first (when secret word is known), then dictionary matches
-  const candidates = relatedMatches.length > 0 ? relatedMatches : dictionaryMatches;
+  // Prefer related matches first (when secret word is known), then common WORD_BANK clues, then dictionary matches
+  const commonBankMatches = dictionaryMatches.filter((w) =>
+    WORD_BANK.some((entry) => entry.word === w || entry.clues.includes(w))
+  );
+  const candidates =
+    relatedMatches.length > 0
+      ? relatedMatches
+      : commonBankMatches.length > 0
+      ? commonBankMatches
+      : dictionaryMatches;
 
   if (candidates.length > 0) {
-    // Sort candidates so crisp 4-7 letter words are favored
+    // Sort candidates so simple, common 4-5 letter words are favored
     const sorted = [...candidates].sort((a, b) => {
-      const ideal = persona === "chaos" ? 7 : 5;
+      const ideal = persona === "chaos" ? 5 : 4;
       return Math.abs(a.length - ideal) - Math.abs(b.length - ideal);
     });
     const topPool = sorted.slice(0, Math.min(4, sorted.length));
