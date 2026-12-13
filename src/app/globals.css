@@ -1,0 +1,164 @@
+@import "tailwindcss";
+
+:root {
+  --bg-cream: #fff8f0;
+  --bg-card: #ffffff;
+  --ink: #1c1528;
+  --ink-muted: #645876;
+  --primary: #ff5a36;
+  --primary-dark: #e04220;
+  --teal: #0ea5a0;
+  --teal-dark: #0a827e;
+  --gold: #ffb800;
+  --tomato: #e63946;
+  --grape: #7c3aed;
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  background-color: var(--bg-cream);
+  color: var(--ink);
+  font-family: var(--font-jakarta), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  overscroll-behavior-y: none;
+}
+
+.font-display {
+  font-family: var(--font-fredoka), var(--font-jakarta), ui-rounded, system-ui, sans-serif;
+}
+
+/* Tactile button press & spring feedback */
+.btn-tactile {
+  transition: transform 140ms var(--spring), box-shadow 140ms var(--ease-out), background-color 140ms ease;
+}
+.btn-tactile:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.btn-tactile:active:not(:disabled) {
+  transform: translateY(2px) scale(0.96);
+}
+
+/* Entrances */
+@keyframes pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes slide-up {
+  0% {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes letter-bounce {
+  0% {
+    opacity: 0;
+    transform: scale(0.5) rotate(-8deg);
+  }
+  70% {
+    transform: scale(1.14) rotate(3deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes screen-shake-light {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-4px, 2px, 0); }
+  40% { transform: translate3d(4px, -2px, 0); }
+  60% { transform: translate3d(-3px, -1px, 0); }
+  80% { transform: translate3d(2px, 1px, 0); }
+}
+
+@keyframes screen-shake-heavy {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  15% { transform: translate3d(-8px, 4px, 0) rotate(-0.8deg); }
+  30% { transform: translate3d(8px, -5px, 0) rotate(0.8deg); }
+  45% { transform: translate3d(-6px, -3px, 0) rotate(-0.5deg); }
+  60% { transform: translate3d(6px, 3px, 0) rotate(0.5deg); }
+  75% { transform: translate3d(-3px, 2px, 0) rotate(-0.2deg); }
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+
+@keyframes float-gentle {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+
+.animate-pop-in {
+  animation: pop-in 260ms var(--spring) both;
+}
+
+.animate-slide-up {
+  animation: slide-up 240ms var(--ease-out) both;
+}
+
+.animate-letter-bounce {
+  animation: letter-bounce 280ms var(--spring) both;
+}
+
+.animate-shake-light {
+  animation: screen-shake-light 260ms ease-out;
+}
+
+.animate-shake-heavy {
+  animation: screen-shake-heavy 380ms ease-out;
+}
+
+.animate-float {
+  animation: float-gentle 2.8s ease-in-out infinite;
+}
+
+.animate-pulse-ring {
+  animation: pulse-ring 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Custom subtle dot pattern for tabletop card feel */
+.bg-tabletop {
+  background-color: var(--bg-cream);
+  background-image: radial-gradient(rgba(255, 90, 54, 0.08) 1.5px, transparent 1.5px);
+  background-size: 20px 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .btn-tactile:hover:not(:disabled),
+  .btn-tactile:active:not(:disabled) {
+    transform: none !important;
+  }
+}
