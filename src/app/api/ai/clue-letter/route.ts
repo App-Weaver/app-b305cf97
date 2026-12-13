@@ -22,8 +22,8 @@ function buildBanter(
     if (persona === "poet") return "Jibber! STOP — a finished stanza!";
     if (persona === "chaos") return "STOP!! Mic drop on that clue!";
     return reaction === "jabble"
-      ? "Jabble! STOP — let's lock this phonetic clue!"
-      : "Jibber! STOP — that's a complete clue!";
+      ? "Jabble! STOP — sounds close enough, let's lock it!"
+      : "Jibber! STOP — that clue is ready!";
   }
   if (reaction === "jabble") {
     if (persona === "detective") return "Jabble... intriguing phonetic twist! Steering with:";
@@ -54,9 +54,11 @@ function parseClueLetterOutput(
   const reaction: "jibber" | "jabble" =
     reactionMatch && reactionMatch[1] === "JABBLE" ? "jabble" : "jibber";
 
+  const completeMatch = text.match(/COMPLETE\s*:\s*(YES|NO)/);
+  const isMarkedComplete = completeMatch ? completeMatch[1] === "YES" : false;
+
   const wordMatch = text.match(/WORD\s*:\s*([A-Z]{2,24})/);
   const rawTarget = wordMatch ? wordMatch[1] : undefined;
-  // Never adopt the secret word itself as a clue target
   const targetHint = rawTarget && rawTarget !== secretWord ? rawTarget : undefined;
 
   const stopMatch = Boolean(text.match(/ACTION\s*:\s*STOP\b/));
@@ -73,8 +75,21 @@ function parseClueLetterOutput(
     };
   }
 
-  // Primary rule: if the AI committed to a target clue word that extends currentWord,
-  // ALWAYS emit the exact next letter of that word and NEVER stop prematurely.
+  // Honor STOP decisively whenever currentWord is at least 3 letters and the AI
+  // judges it complete (spelled close enough or phonetically complete when spoken)
+  // OR explicitly outputs ACTION: STOP, OR targetHint matches currentWord.
+  if (currentWord.length >= 3) {
+    if (isMarkedComplete || stopMatch || (targetHint && targetHint === currentWord)) {
+      return {
+        reaction,
+        action: "stop",
+        targetHint: targetHint || currentWord,
+      };
+    }
+  }
+
+  // Otherwise continue spelling: if the AI committed to a target word that extends
+  // currentWord, emit its exact next letter.
   if (targetHint && targetHint.startsWith(currentWord) && targetHint.length > currentWord.length) {
     return {
       reaction,
@@ -82,18 +97,6 @@ function parseClueLetterOutput(
       letter: targetHint[currentWord.length],
       targetHint,
     };
-  }
-
-  // Only allow STOP when the word is at least 3 letters AND either:
-  // 1) the target word exactly matches currentWord (word is finished), OR
-  // 2) the AI explicitly chose STOP without providing a longer extending word.
-  if (currentWord.length >= 3) {
-    if (targetHint && targetHint === currentWord) {
-      return { reaction, action: "stop", targetHint };
-    }
-    if (stopMatch && !explicitLetter) {
-      return { reaction, action: "stop", targetHint: currentWord };
-    }
   }
 
   // If the AI provided an explicit next letter, use it.
@@ -106,12 +109,11 @@ function parseClueLetterOutput(
     };
   }
 
-  // If currentWord is very long (>= 10) and no next letter was produced, stop cleanly.
-  if (currentWord.length >= 10) {
+  // If currentWord is already long (>= 9) and no next letter was produced, stop cleanly.
+  if (currentWord.length >= 9) {
     return { reaction, action: "stop", targetHint: currentWord };
   }
 
-  // Last-resort phonetic vowel/consonant continuation
   const lastChar = currentWord[currentWord.length - 1] || "";
   const fallbackLetter = "AEIOU".includes(lastChar) ? "N" : "E";
   return { reaction: "jabble", action: "letter", letter: fallbackLetter, targetHint };
@@ -155,7 +157,7 @@ export async function POST(request: Request) {
 
   // Keep instructions strictly <= 400 chars per runtime AI spec.
   const instructions =
-    "Jibber Jabble clue partner. Pick ONE strong clue word strongly related to the secret word (never the secret word or an existing clue). WORD MUST start with the given prefix using exact English OR close phonetic spelling (e.g. FONE, KAT, KOOL, NITE). Only STOP when prefix is a complete 3+ letter clue word. Output ONLY:\nWORD: <WORD>\nREACTION: JIBBER|JABBLE\nACTION: LETTER <A-Z>|STOP";
+    "Jibber Jabble clue partner. Spell ONE clue word related to the secret word (never the secret word or a prior clue). Say STOP as soon as the letters read OR sound phonetically like a finished related word (e.g. CHEEZ, BREEZ, FONE, HOT, WAVE) — do not add extra suffixes. Output ONLY:\nCOMPLETE: YES|NO\nWORD: <WORD>\nREACTION: JIBBER|JABBLE\nACTION: STOP|LETTER <A-Z>";
 
   const inputLines = [
     `Secret word: ${secretWord}`,
@@ -164,8 +166,8 @@ export async function POST(request: Request) {
       ? [`Your previous intended clue word: ${previousTargetHint}`]
       : []),
     mode === "start"
-      ? `Task: Pick a fresh, obvious 1-word clue (4-8 letters) strongly related to "${secretWord}" that is NOT in completed clues. Output WORD first, REACTION: JIBBER, and ACTION: LETTER <first letter of WORD>.`
-      : `Current letters spelled so far: "${currentWord}"\nTask:\n1. Find the closest, most recognizable 1-word clue related to "${secretWord}" whose spelling starts with "${currentWord}" — either exact English spelling OR close phonetic spelling if the human spelled phonetically.\n2. Output WORD: <that full word starting with "${currentWord}">.\n3. If "${currentWord}" is ALREADY that complete, recognizable clue word (at least 3 letters), output ACTION: STOP. Otherwise output ACTION: LETTER <the single letter immediately after "${currentWord}" in WORD>. Do NOT stop on incomplete fragments.\n4. Output REACTION: JIBBER if you see a clear related word, or JABBLE if the spelling is unexpected.`,
+      ? `Task: Pick a fresh, obvious 1-word clue (3-7 letters) strongly related to "${secretWord}" that is NOT in completed clues. Output COMPLETE: NO, WORD: <that word>, REACTION: JIBBER, and ACTION: LETTER <first letter of WORD>.`
+      : `Current letters spelled so far: "${currentWord}"\nTask:\n1. First, say "${currentWord}" out loud. If "${currentWord}" is 3+ letters AND is already spelled close enough OR sounds phonetically close to a finished clue word related to "${secretWord}" (for example CHEEZ=CHEESE, BREEZ=BREEZE, FONE=PHONE, NITE=NIGHT, KOOL=COOL, KAT=CAT, or an exact finished word like HOT, SUN, WAVE, RED, COLD), STOP IMMEDIATELY: output COMPLETE: YES, WORD: ${currentWord}, REACTION: JIBBER, ACTION: STOP. Do NOT keep adding unnecessary letters or suffixes (like S, E, Y, ER, ING) once the clue is already recognizable when spoken!\n2. Only if "${currentWord}" is clearly still an incomplete fragment that does NOT yet sound like a finished related word, output COMPLETE: NO, WORD: <closest related word starting with "${currentWord}" (exact or phonetic)>, REACTION: JIBBER or JABBLE, and ACTION: LETTER <the single next letter after "${currentWord}">.`,
   ];
 
   const aiResult = await callRuntimeAi({
