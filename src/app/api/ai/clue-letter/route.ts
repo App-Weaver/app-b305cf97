@@ -18,20 +18,20 @@ function buildBanter(
   action: "letter" | "stop"
 ): string {
   if (action === "stop") {
-    if (persona === "detective") return "Jibber. STOP — sufficient clue evidence!";
+    if (persona === "detective") return "Jibber. STOP — solid clue locked!";
     if (persona === "poet") return "Jibber! STOP — a finished stanza!";
     if (persona === "chaos") return "STOP!! Mic drop on that clue!";
     return reaction === "jabble"
-      ? "Jabble! STOP — let's lock this wild clue!"
-      : "Jibber! STOP — that's a great clue!";
+      ? "Jabble! STOP — let's lock this phonetic clue!"
+      : "Jibber! STOP — that's a complete clue!";
   }
   if (reaction === "jabble") {
-    if (persona === "detective") return "Jabble... intriguing phonetic twist! Trying:";
-    if (persona === "poet") return "Jabble?! A surrealist turn! Weaving:";
-    if (persona === "chaos") return "JABBLE?! Chaotic spelling, I love it!";
-    return "Jabble?! A little confused, steering with:";
+    if (persona === "detective") return "Jabble... intriguing phonetic twist! Steering with:";
+    if (persona === "poet") return "Jabble?! A phonetic turn! Weaving:";
+    if (persona === "chaos") return "JABBLE?! Wild spelling, I'm rolling with:";
+    return "Jabble?! Steering phonetically with:";
   }
-  if (persona === "detective") return "Jibber. I see the word taking shape.";
+  if (persona === "detective") return "Jibber. I see the clue taking shape.";
   if (persona === "poet") return "Jibber! Our minds rhyme together.";
   if (persona === "chaos") return "JIBBER!! Big brain energy!";
   return "Jibber! I see where you're going!";
@@ -40,6 +40,7 @@ function buildBanter(
 function parseClueLetterOutput(
   rawOutput: string,
   currentWord: string,
+  secretWord: string,
   mode: "start" | "respond"
 ): {
   reaction: "jibber" | "jabble";
@@ -54,19 +55,26 @@ function parseClueLetterOutput(
     reactionMatch && reactionMatch[1] === "JABBLE" ? "jabble" : "jibber";
 
   const wordMatch = text.match(/WORD\s*:\s*([A-Z]{2,24})/);
-  const targetHint = wordMatch ? wordMatch[1] : undefined;
+  const rawTarget = wordMatch ? wordMatch[1] : undefined;
+  // Never adopt the secret word itself as a clue target
+  const targetHint = rawTarget && rawTarget !== secretWord ? rawTarget : undefined;
 
-  const stopMatch = text.match(/ACTION\s*:\s*STOP\b/);
-  if (mode === "respond" && stopMatch && currentWord.length >= 2) {
-    return { reaction, action: "stop", targetHint };
-  }
-
+  const stopMatch = Boolean(text.match(/ACTION\s*:\s*STOP\b/));
   const letterMatch = text.match(/ACTION\s*:\s*(?:LETTER\s+)?([A-Z])\b/);
-  if (letterMatch) {
-    return { reaction, action: "letter", letter: letterMatch[1], targetHint };
+  const explicitLetter = letterMatch ? letterMatch[1] : undefined;
+
+  if (mode === "start") {
+    const startLetter = targetHint ? targetHint[0] : explicitLetter || "S";
+    return {
+      reaction: "jibber",
+      action: "letter",
+      letter: startLetter,
+      targetHint,
+    };
   }
 
-  // Fallback: derive next letter from targetHint if it extends currentWord
+  // Primary rule: if the AI committed to a target clue word that extends currentWord,
+  // ALWAYS emit the exact next letter of that word and NEVER stop prematurely.
   if (targetHint && targetHint.startsWith(currentWord) && targetHint.length > currentWord.length) {
     return {
       reaction,
@@ -76,14 +84,36 @@ function parseClueLetterOutput(
     };
   }
 
-  // If targetHint equals currentWord and length >= 2, STOP
-  if (mode === "respond" && targetHint && targetHint === currentWord && currentWord.length >= 2) {
-    return { reaction, action: "stop", targetHint };
+  // Only allow STOP when the word is at least 3 letters AND either:
+  // 1) the target word exactly matches currentWord (word is finished), OR
+  // 2) the AI explicitly chose STOP without providing a longer extending word.
+  if (currentWord.length >= 3) {
+    if (targetHint && targetHint === currentWord) {
+      return { reaction, action: "stop", targetHint };
+    }
+    if (stopMatch && !explicitLetter) {
+      return { reaction, action: "stop", targetHint: currentWord };
+    }
   }
 
-  // Last-resort safe vowel/consonant
+  // If the AI provided an explicit next letter, use it.
+  if (explicitLetter) {
+    return {
+      reaction,
+      action: "letter",
+      letter: explicitLetter,
+      targetHint,
+    };
+  }
+
+  // If currentWord is very long (>= 10) and no next letter was produced, stop cleanly.
+  if (currentWord.length >= 10) {
+    return { reaction, action: "stop", targetHint: currentWord };
+  }
+
+  // Last-resort phonetic vowel/consonant continuation
   const lastChar = currentWord[currentWord.length - 1] || "";
-  const fallbackLetter = "AEIOU".includes(lastChar) ? "R" : "E";
+  const fallbackLetter = "AEIOU".includes(lastChar) ? "N" : "E";
   return { reaction: "jabble", action: "letter", letter: fallbackLetter, targetHint };
 }
 
@@ -112,6 +142,7 @@ export async function POST(request: Request) {
   }
 
   const currentWord = sanitizeAlpha(body.currentWord, 24);
+  const previousTargetHint = sanitizeAlpha(body.previousTargetHint, 24);
   const existingClues = Array.isArray(body.existingClues)
     ? body.existingClues
         .map((c) => sanitizeAlpha(c, 24))
@@ -122,22 +153,26 @@ export async function POST(request: Request) {
   const rawPersona = typeof body.persona === "string" ? (body.persona as BotPersonaId) : "classic";
   const persona: BotPersonaId = VALID_PERSONAS.has(rawPersona) ? rawPersona : "classic";
 
+  // Keep instructions strictly <= 400 chars per runtime AI spec.
   const instructions =
-    "You are a Jibber Jabble clue partner. Pick a single clue word related to the secret word (NEVER the secret word itself). Recognize BOTH exact English spellings AND phonetic spellings (e.g. FONE, KOOL, KAT, SKOOL, BREEZ). Reply ONLY with 3 lines:\nREACTION: JIBBER or JABBLE\nACTION: LETTER <A-Z> or STOP\nWORD: <target_word>";
+    "Jibber Jabble clue partner. Pick ONE strong clue word strongly related to the secret word (never the secret word or an existing clue). WORD MUST start with the given prefix using exact English OR close phonetic spelling (e.g. FONE, KAT, KOOL, NITE). Only STOP when prefix is a complete 3+ letter clue word. Output ONLY:\nWORD: <WORD>\nREACTION: JIBBER|JABBLE\nACTION: LETTER <A-Z>|STOP";
 
   const inputLines = [
     `Secret word: ${secretWord}`,
-    `Completed clues so far: ${existingClues.length > 0 ? existingClues.join(", ") : "NONE"}`,
+    `Already completed clues (do not repeat): ${existingClues.length > 0 ? existingClues.join(", ") : "NONE"}`,
+    ...(previousTargetHint && mode === "respond"
+      ? [`Your previous intended clue word: ${previousTargetHint}`]
+      : []),
     mode === "start"
-      ? "Task: Choose the FIRST letter of a new clue word related to the secret word. Output ACTION: LETTER <A-Z>."
-      : `Current clue letters so far: ${currentWord}\nTask: Figure out a related word (correctly spelled OR phonetically spelled) starting with "${currentWord}". If "${currentWord}" is already a complete, clear related clue (exact or phonetic), output ACTION: STOP. Otherwise output the next single letter. Say JIBBER if you understand the direction, or JABBLE if confused.`,
+      ? `Task: Pick a fresh, obvious 1-word clue (4-8 letters) strongly related to "${secretWord}" that is NOT in completed clues. Output WORD first, REACTION: JIBBER, and ACTION: LETTER <first letter of WORD>.`
+      : `Current letters spelled so far: "${currentWord}"\nTask:\n1. Find the closest, most recognizable 1-word clue related to "${secretWord}" whose spelling starts with "${currentWord}" — either exact English spelling OR close phonetic spelling if the human spelled phonetically.\n2. Output WORD: <that full word starting with "${currentWord}">.\n3. If "${currentWord}" is ALREADY that complete, recognizable clue word (at least 3 letters), output ACTION: STOP. Otherwise output ACTION: LETTER <the single letter immediately after "${currentWord}" in WORD>. Do NOT stop on incomplete fragments.\n4. Output REACTION: JIBBER if you see a clear related word, or JABBLE if the spelling is unexpected.`,
   ];
 
   const aiResult = await callRuntimeAi({
     operation: "extract",
     input: inputLines.join("\n"),
     instructions,
-    maxOutputTokens: 96,
+    maxOutputTokens: 128,
     idempotencyKey: `clue:${session.user.id.slice(0, 24)}:${Date.now()}`,
   });
 
@@ -148,10 +183,10 @@ export async function POST(request: Request) {
     );
   }
 
-  const parsed = parseClueLetterOutput(aiResult.output, currentWord, mode);
+  const parsed = parseClueLetterOutput(aiResult.output, currentWord, secretWord, mode);
   const message =
     mode === "start" && parsed.letter
-      ? `Jibber! I'll kick off this clue with "${parsed.letter}"!`
+      ? `Jibber! Starting Clue ${existingClues.length + 1} with "${parsed.letter}"!`
       : buildBanter(persona, parsed.reaction, parsed.action);
 
   return NextResponse.json({

@@ -80,6 +80,7 @@ export function HumanGuesserTurn({
 
   const [useOfflineFallback, setUseOfflineFallback] = useState(false);
   const [aiNotice, setAiNotice] = useState<AiNoticeState | null>(null);
+  const [botTargetHint, setBotTargetHint] = useState<string | undefined>(undefined);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
     {
@@ -166,8 +167,11 @@ export function HumanGuesserTurn({
   const applyBotResponse = (
     resp: BotLetterResponse,
     baseWord: string,
-    mode: "start" | "respond"
-  ) => {
+    mode: "start" | "respond",
+    cluesOverride?: string[]
+  ): string[] | null => {
+    const activeCompleted = cluesOverride ?? completedClues;
+
     if (resp.reaction === "jabble") {
       setJabblesCount((j) => j + 1);
       playJabbleWobble();
@@ -178,7 +182,7 @@ export function HumanGuesserTurn({
     }
 
     if (mode === "respond" && resp.action === "stop") {
-      const nextClues = [...completedClues, baseWord];
+      const nextClues = [...activeCompleted, baseWord];
       playStopLock(nextClues.length - 1);
       appendMessage({
         sender: "bot",
@@ -187,20 +191,28 @@ export function HumanGuesserTurn({
       });
       setCompletedClues(nextClues);
       setCurrentWord("");
+      setBotTargetHint(undefined);
       setComboStep((c) => c + 1);
       if (nextClues.length < 3) {
         appendMessage({
           sender: "system",
           kind: "info",
-          text: `Clue ${nextClues.length + 1} of 3 ready — send the first letter!`,
+          text: `Clue ${nextClues.length} locked! ${personaName} is starting Clue ${nextClues.length + 1} of 3...`,
         });
+        return nextClues;
       }
-      return;
+      appendMessage({
+        sender: "system",
+        kind: "info",
+        text: `All 3 clues ready! Read them to ${guesserName}.`,
+      });
+      return null;
     }
 
     if (resp.letter) {
       const nextWord = mode === "start" ? resp.letter : baseWord + resp.letter;
       setCurrentWord(nextWord);
+      setBotTargetHint(resp.targetHint);
       setComboStep((c) => c + 1);
       appendMessage({
         sender: "bot",
@@ -210,14 +222,17 @@ export function HumanGuesserTurn({
       });
       inputRef.current?.focus();
     }
+    return null;
   };
 
   const requestBotTurn = async (
     mode: "start" | "respond",
     wordForBot: string,
-    forceOffline = false
+    forceOffline = false,
+    cluesOverride?: string[]
   ) => {
     if (!secretWord) return;
+    const activeCompleted = cluesOverride ?? completedClues;
     setAiNotice(null);
 
     if (forceOffline || useOfflineFallback) {
@@ -225,15 +240,24 @@ export function HumanGuesserTurn({
       window.setTimeout(() => {
         const resp =
           mode === "start"
-            ? startBotClueLetter(completedClues, secretWord, persona)
-            : respondToHumanLetter(wordForBot, completedClues, secretWord, persona);
-        applyBotResponse(resp, wordForBot, mode);
+            ? startBotClueLetter(activeCompleted, secretWord, persona)
+            : respondToHumanLetter(wordForBot, activeCompleted, secretWord, persona);
+        const nextCluesAfterBotStop = applyBotResponse(resp, wordForBot, mode, activeCompleted);
+        if (nextCluesAfterBotStop && nextCluesAfterBotStop.length < 3) {
+          window.setTimeout(() => {
+            const openResp = startBotClueLetter(nextCluesAfterBotStop, secretWord, persona);
+            applyBotResponse(openResp, "", "start", nextCluesAfterBotStop);
+            setIsBotThinking(false);
+          }, 260);
+          return;
+        }
         setIsBotThinking(false);
       }, 260);
       return;
     }
 
     setIsBotThinking(true);
+    let chainingNextClue: string[] | null = null;
     try {
       const res = await fetch("/api/ai/clue-letter", {
         method: "POST",
@@ -242,7 +266,8 @@ export function HumanGuesserTurn({
           mode,
           secretWord,
           currentWord: wordForBot,
-          existingClues: completedClues,
+          existingClues: activeCompleted,
+          previousTargetHint: mode === "respond" ? botTargetHint : undefined,
           persona,
         }),
       });
@@ -281,7 +306,7 @@ export function HumanGuesserTurn({
         targetHint: data.targetHint,
         message: typeof data.message === "string" ? data.message : "Jibber!",
       };
-      applyBotResponse(resp, wordForBot, mode);
+      chainingNextClue = applyBotResponse(resp, wordForBot, mode, activeCompleted);
     } catch {
       setAiNotice({
         status: 503,
@@ -290,7 +315,15 @@ export function HumanGuesserTurn({
         pendingAction: { mode, wordForBot },
       });
     } finally {
-      setIsBotThinking(false);
+      if (!chainingNextClue) {
+        setIsBotThinking(false);
+      }
+    }
+
+    // When the bot says STOP (and it wasn't the 3rd clue), the bot immediately submits
+    // the first letter of the next clue.
+    if (chainingNextClue && chainingNextClue.length < 3) {
+      await requestBotTurn("start", "", forceOffline, chainingNextClue);
     }
   };
 
@@ -330,14 +363,16 @@ export function HumanGuesserTurn({
 
     setCompletedClues(nextClues);
     setCurrentWord("");
+    setBotTargetHint(undefined);
     setComboStep((c) => c + 1);
 
     if (nextClues.length < 3) {
       appendMessage({
         sender: "system",
         kind: "info",
-        text: `Now building Clue ${nextClues.length + 1} of 3 — send a letter or let ${personaName} open!`,
+        text: `Clue ${nextClues.length + 1} of 3 — your turn! Enter the first letter.`,
       });
+      inputRef.current?.focus();
     } else {
       appendMessage({
         sender: "system",
